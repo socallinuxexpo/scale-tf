@@ -41,6 +41,9 @@ locals {
   # roles. IDs from: gh api repos/socallinuxexpo/scale-tf
   github_subject_prefix = "repo:socallinuxexpo@1061111/scale-tf@1495554132"
 
+  # DNSSEC alarms are named "<domain> DNSSEC ...".
+  alarm_prefixes = ["socallinuxexpo.", "southerncalifornialinuxexpo."]
+
   state_bucket = "scaleconf-terraform-state"
   state_key    = "scale-tf/terraform.tfstate"
 
@@ -210,7 +213,7 @@ data "aws_iam_policy_document" "write" {
       "cloudwatch:TagResource",
       "cloudwatch:UntagResource",
     ]
-    resources = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:socallinuxexpo*"]
+    resources = [for d in local.alarm_prefixes : "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${d}*"]
   }
 }
 
@@ -353,7 +356,7 @@ data "aws_iam_policy_document" "deny_console_changes" {
       "cloudwatch:TagResource",
       "cloudwatch:UntagResource",
     ]
-    resources = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:socallinuxexpo*"]
+    resources = [for d in local.alarm_prefixes : "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${d}*"]
   }
 }
 

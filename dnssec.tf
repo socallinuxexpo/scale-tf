@@ -1,7 +1,14 @@
-# DNSSEC signing for the socallinuxexpo.* zones.
+# DNSSEC signing for all of SCALE's domains (the same list as the records in
+# dns_socallinuxexpo.tf, so adding a domain there signs it too).
 #
-# All three zones share one KMS key (ECC_NIST_P256, as Route 53 requires;
-# it must live in us-east-1). Each zone has its own key-signing key (KSK).
+# All zones share one KMS key (ECC_NIST_P256, as Route 53 requires; it must
+# live in us-east-1). Each zone has its own key-signing key (KSK).
+#
+# Signing has no effect until the domain's DS record is added at the
+# registrar; until then resolvers treat the zone as unsigned. To get a zone's
+# DS values:
+#   aws route53 get-dnssec --hosted-zone-id <id> \
+#     --query 'KeySigningKeys[].[KeyTag,SigningAlgorithmType,DigestAlgorithmType,DigestValue]'
 #
 # Rotating a KSK is a multi-step process involving the DS records at the
 # registrar: see https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-configuring-dnssec-ksk.html
@@ -9,10 +16,15 @@
 # will stop validating.
 
 locals {
+  # Keyed "socallinuxexpo_org" etc. (the keys predate this loop; changing
+  # them would make Terraform replace the existing KSKs).
   dnssec_zones = {
-    socallinuxexpo_org = { zone_id = module.socallinuxexpo["socallinuxexpo.org"].zone_id, ksk = "socallinuxexpo_org_ksk_2026" }
-    socallinuxexpo_com = { zone_id = module.socallinuxexpo["socallinuxexpo.com"].zone_id, ksk = "socallinuxexpo_com_ksk_2026" }
-    socallinuxexpo_net = { zone_id = module.socallinuxexpo["socallinuxexpo.net"].zone_id, ksk = "socallinuxexpo_net_ksk_2026" }
+    for d in local.socallinuxexpo_domains : replace(d, ".", "_") => {
+      domain  = d
+      zone_id = module.socallinuxexpo[d].zone_id
+      # KSK names are part of the key's identity; don't change existing ones.
+      ksk = "${replace(d, ".", "_")}_ksk_2026"
+    }
   }
 }
 
@@ -82,7 +94,7 @@ resource "aws_route53_hosted_zone_dnssec" "this" {
   hosted_zone_id = aws_route53_key_signing_key.this[each.key].hosted_zone_id
 }
 
-# Alerting. Note: only socallinuxexpo.org has alarms today.
+# Alerting, for every signed zone.
 
 resource "aws_sns_topic" "dnssec_alerts" {
   name = "route53-dnssec-alerts"
@@ -95,10 +107,12 @@ resource "aws_sns_topic_subscription" "dnssec_alerts_email" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "dnssec_internal_failure" {
-  alarm_name          = "socallinuxexpo.org DNSSEC internal failure"
+  for_each = local.dnssec_zones
+
+  alarm_name          = "${each.value.domain} DNSSEC internal failure"
   namespace           = "AWS/Route53"
   metric_name         = "DNSSECInternalFailure"
-  dimensions          = { HostedZoneId = module.socallinuxexpo["socallinuxexpo.org"].zone_id }
+  dimensions          = { HostedZoneId = each.value.zone_id }
   statistic           = "Maximum"
   period              = 300
   evaluation_periods  = 1
@@ -110,10 +124,12 @@ resource "aws_cloudwatch_metric_alarm" "dnssec_internal_failure" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "dnssec_ksk_needs_action" {
-  alarm_name          = "socallinuxexpo.org DNSSEC keys need action"
+  for_each = local.dnssec_zones
+
+  alarm_name          = "${each.value.domain} DNSSEC keys need action"
   namespace           = "AWS/Route53"
   metric_name         = "DNSSECKeySigningKeysNeedingAction"
-  dimensions          = { HostedZoneId = module.socallinuxexpo["socallinuxexpo.org"].zone_id }
+  dimensions          = { HostedZoneId = each.value.zone_id }
   statistic           = "Maximum"
   period              = 300
   evaluation_periods  = 1
@@ -122,4 +138,17 @@ resource "aws_cloudwatch_metric_alarm" "dnssec_ksk_needs_action" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "missing"
   alarm_actions       = [aws_sns_topic.dnssec_alerts.arn]
+}
+
+# The alarms used to exist only for socallinuxexpo.org, as single resources.
+# These keep Terraform from deleting and recreating them. Safe to remove once
+# this has been applied.
+moved {
+  from = aws_cloudwatch_metric_alarm.dnssec_internal_failure
+  to   = aws_cloudwatch_metric_alarm.dnssec_internal_failure["socallinuxexpo_org"]
+}
+
+moved {
+  from = aws_cloudwatch_metric_alarm.dnssec_ksk_needs_action
+  to   = aws_cloudwatch_metric_alarm.dnssec_ksk_needs_action["socallinuxexpo_org"]
 }
