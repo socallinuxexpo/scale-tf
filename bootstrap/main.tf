@@ -35,10 +35,11 @@ provider "aws" {
 }
 
 locals {
-  repo         = "socallinuxexpo/scale-tf"
-  github_owner = "socallinuxexpo"
-  # GitHub's numeric org ID; newer OIDC subject claims include it.
-  github_owner_id = "1061111"
+  repo = "socallinuxexpo/scale-tf"
+  # The repo uses GitHub's immutable OIDC subject ("owner@ID/repo@ID"), so a
+  # deleted-and-recreated repo or org of the same name can't assume these
+  # roles. IDs from: gh api repos/socallinuxexpo/scale-tf
+  github_subject_prefix = "repo:socallinuxexpo@1061111/scale-tf@1495554132"
 
   state_bucket = "scaleconf-terraform-state"
   state_key    = "scale-tf/terraform.tfstate"
@@ -77,18 +78,9 @@ locals {
   zone_arns  = [for z in data.aws_route53_zone.scale : z.arn]
   oidc       = "token.actions.githubusercontent.com"
 
-  # GitHub subject claims come in two shapes: plain "owner/repo", and the
-  # newer one with immutable IDs, "owner@ID/repo@ID". Accept both. Once the
-  # repo exists you can replace the trailing "*" with its numeric ID.
   subjects = {
-    pull_request = [
-      "repo:${local.repo}:pull_request",
-      "repo:${local.github_owner}@${local.github_owner_id}/scale-tf@*:pull_request",
-    ]
-    production = [
-      "repo:${local.repo}:environment:production",
-      "repo:${local.github_owner}@${local.github_owner_id}/scale-tf@*:environment:production",
-    ]
+    pull_request = "${local.github_subject_prefix}:pull_request"
+    production   = "${local.github_subject_prefix}:environment:production"
   }
 }
 
@@ -110,9 +102,9 @@ data "aws_iam_policy_document" "trust" {
     }
 
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "${local.oidc}:sub"
-      values   = each.value
+      values   = [each.value]
     }
   }
 }
@@ -262,4 +254,125 @@ output "plan_role_arn" {
 
 output "apply_role_arn" {
   value = aws_iam_role.apply.arn
+}
+
+# --- Console guardrail ---------------------------------------------------------
+#
+# Humans with admin access may not change what this repo manages: those changes
+# go through a PR and CI. An explicit Deny overrides AdministratorAccess. The CI
+# apply role is not affected, because it's neither in the admin group nor ilan.
+# Viewing (Get/List/Describe) stays allowed.
+#
+# This is a guardrail, not a lock: admins can still detach it. That's the
+# break-glass procedure; see "Emergency DNS changes" in the README.
+
+locals {
+  dnssec_alerts_topic_arn = "arn:aws:sns:us-east-1:${local.account_id}:route53-dnssec-alerts"
+
+  # Admin users and groups the guardrail applies to. ilan has
+  # AdministratorAccess attached directly as well as through the group.
+  guarded_groups = ["admin"]
+  guarded_users  = ["ilan"]
+}
+
+data "aws_iam_policy_document" "deny_console_changes" {
+  statement {
+    sid    = "ScaleZonesViaTerraformOnly"
+    effect = "Deny"
+    actions = [
+      "route53:ChangeResourceRecordSets",
+      "route53:DeleteHostedZone",
+      "route53:UpdateHostedZoneComment",
+      "route53:ChangeTagsForResource",
+      "route53:CreateKeySigningKey",
+      "route53:DeleteKeySigningKey",
+      "route53:ActivateKeySigningKey",
+      "route53:DeactivateKeySigningKey",
+      "route53:EnableHostedZoneDNSSEC",
+      "route53:DisableHostedZoneDNSSEC",
+      "route53:AssociateVPCWithHostedZone",
+      "route53:DisassociateVPCFromHostedZone",
+      "route53:CreateVPCAssociationAuthorization",
+      "route53:DeleteVPCAssociationAuthorization",
+    ]
+    resources = local.zone_arns
+  }
+
+  statement {
+    sid    = "DnssecKeyViaTerraformOnly"
+    effect = "Deny"
+    actions = [
+      "kms:ScheduleKeyDeletion",
+      "kms:CancelKeyDeletion",
+      "kms:DisableKey",
+      "kms:EnableKey",
+      "kms:PutKeyPolicy",
+      "kms:UpdateKeyDescription",
+      "kms:EnableKeyRotation",
+      "kms:DisableKeyRotation",
+      "kms:TagResource",
+      "kms:UntagResource",
+      "kms:CreateAlias",
+      "kms:UpdateAlias",
+      "kms:DeleteAlias",
+    ]
+    resources = [
+      data.aws_kms_alias.dnssec_ksk.target_key_arn,
+      data.aws_kms_alias.dnssec_ksk.arn,
+    ]
+  }
+
+  statement {
+    sid    = "DnssecAlertsViaTerraformOnly"
+    effect = "Deny"
+    actions = [
+      "sns:DeleteTopic",
+      "sns:SetTopicAttributes",
+      "sns:AddPermission",
+      "sns:RemovePermission",
+      "sns:Subscribe",
+      "sns:Unsubscribe",
+      "sns:SetSubscriptionAttributes",
+      "sns:TagResource",
+      "sns:UntagResource",
+    ]
+    resources = [
+      local.dnssec_alerts_topic_arn,
+      "${local.dnssec_alerts_topic_arn}:*", # its subscriptions
+    ]
+  }
+
+  statement {
+    sid    = "DnssecAlarmsViaTerraformOnly"
+    effect = "Deny"
+    actions = [
+      "cloudwatch:PutMetricAlarm",
+      "cloudwatch:DeleteAlarms",
+      "cloudwatch:EnableAlarmActions",
+      "cloudwatch:DisableAlarmActions",
+      "cloudwatch:TagResource",
+      "cloudwatch:UntagResource",
+    ]
+    resources = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:socallinuxexpo*"]
+  }
+}
+
+resource "aws_iam_policy" "deny_console_changes" {
+  name        = "scale-dns-terraform-only"
+  description = "Blocks console/CLI changes to resources managed by ${local.repo}. Detach for emergencies; see its README."
+  policy      = data.aws_iam_policy_document.deny_console_changes.json
+}
+
+resource "aws_iam_group_policy_attachment" "deny_console_changes" {
+  for_each = toset(local.guarded_groups)
+
+  group      = each.key
+  policy_arn = aws_iam_policy.deny_console_changes.arn
+}
+
+resource "aws_iam_user_policy_attachment" "deny_console_changes" {
+  for_each = toset(local.guarded_users)
+
+  user       = each.key
+  policy_arn = aws_iam_policy.deny_console_changes.arn
 }

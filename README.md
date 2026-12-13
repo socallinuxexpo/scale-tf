@@ -48,8 +48,8 @@ to all six domains. Each record is one entry, keyed `"<label> <TYPE>"`, with
 Then open a pull request. CI runs `terraform plan` and posts the result as a
 comment on the PR; read it before merging. **Merging to `main` applies it.**
 
-Please don't edit DNS in the console any more: the next plan will try to
-revert it.
+Editing SCALE's DNS in the console or CLI is blocked (see below). CI is the
+only way in, except in an emergency.
 
 To try a change locally first, `terraform plan` works with your own
 credentials. Avoid running `terraform apply` by hand; let CI do it, so `main`
@@ -99,6 +99,54 @@ alarms. When this repo starts managing something new, add the permissions in
 
 Zones and the DNSSEC KMS key have `prevent_destroy` set. Removing a domain
 is deliberately a two-step job.
+
+## Console changes are blocked
+
+The `scale-dns-terraform-only` IAM policy, defined in `bootstrap/`, explicitly
+denies changes to everything this repo manages: records, zones and DNSSEC on
+SCALE's six domains, plus the DNSSEC key, alert topic and alarms. It's
+attached to the `admin` group, and to `ilan` (who also has admin access
+attached directly). An explicit deny beats `AdministratorAccess`, so admins
+can still *see* everything in the console but can't change it. The CI apply
+role isn't affected.
+
+Other events' DNS zones in this account aren't covered.
+
+### Emergency DNS changes
+
+If DNS must change faster than a PR can merge, or CI itself is broken, any
+admin can detach the policy. Nothing stops admins from editing IAM, so this is
+a guardrail, not a lock.
+
+1. Detach it from the admin group:
+
+   ```
+   aws iam detach-group-policy --group-name admin \
+     --policy-arn arn:aws:iam::355993445259:policy/scale-dns-terraform-only
+   ```
+
+   Or in the console: IAM → User groups → admin → Permissions → select
+   `scale-dns-terraform-only` → Remove.
+
+   This lifts the block for **every** admin at once. If `ilan` is the one
+   making the change, also detach it from their user:
+
+   ```
+   aws iam detach-user-policy --user-name ilan \
+     --policy-arn arn:aws:iam::355993445259:policy/scale-dns-terraform-only
+   ```
+
+2. Make the change.
+3. **Copy the change into a PR right away.** Until it's merged, the next
+   apply on `main` will revert it.
+4. Re-attach the policy by applying the bootstrap:
+
+   ```
+   cd bootstrap && terraform apply
+   ```
+
+The AWS root login is never affected by IAM policies; it's the last resort if
+IAM itself is the problem.
 
 ## Not managed (on purpose)
 
