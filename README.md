@@ -7,8 +7,9 @@ Currently managed:
 * **DNS** for SCALE's six domains, socallinuxexpo.{org,com,net} and
   southerncalifornialinuxexpo.{org,com,net} (`dns_socallinuxexpo.tf`).
   All six always carry identical records, defined once.
-* **DNSSEC**: signing for the socallinuxexpo.{org,com,net} zones, the KMS key
-  behind it, and the alerting for it (`dnssec.tf`).
+* **DNSSEC**: signing for the same six domains, the KMS key behind it, and
+  alarms for each (`dnssec.tf`). Signing only takes effect once a domain's
+  DS record is at the registrar; `dnssec.tf` says how to get the values.
 
 The account also hosts zones for other events (LinuxFests, Texas Linux Fest,
 SunSecCon, Cloud Native Days). Those are not SCALE's and are not managed here.
