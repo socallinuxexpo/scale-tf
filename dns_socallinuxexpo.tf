@@ -11,6 +11,11 @@ locals {
     "southerncalifornialinuxexpo.net",
   ])
 
+  # SSHFP: host key fingerprints, so `ssh -o VerifyHostKeyDNS=yes` can verify
+  # hosts via DNSSEC. Format "<algorithm> <hash type> <fingerprint>":
+  # 1 = RSA, 2 = SHA-256. To generate, on the host:
+  #   ssh-keygen -r NAME -f /etc/ssh/ssh_host_rsa_key.pub
+  # (use the "1 2" line). There's no SSHFP algorithm for mldsa44-ed25519 yet.
   socallinuxexpo_records = {
     "@ A" = {
       records = [
@@ -67,11 +72,12 @@ locals {
         "k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCy4ZYJxzeFa9ZP8kBq8pxo2nMwjzza7o2UbRkRRtnJcr8Z2HwU9rULJ9tb+IYnBoTz+INwDNsMun1ZoNaj+GRr/Io8tLm5yAu1TIQsuINeB+hJeZRoVmArZEQUQb0r/cK6WO1OBOP0VU5hwzu2NbJxZ9bLpkU+7hECZoBYuFxATQIDAQAB",
       ]
     }
-    "link CNAME" = { records = ["track.smtp2go.net"] }
-    "lists A"    = { records = ["52.73.170.245"] }
-    "lists AAAA" = { records = ["2600:1f18:1a34:e402:2eef:927e:e25b:2215"] }
-    "lists TXT"  = { ttl = 60, records = ["v=spf1 a ip4:3.91.25.204 -all"] }
-    "mail TXT"   = { ttl = 3600, records = ["v=spf1 a -all"] }
+    "link CNAME"  = { records = ["track.smtp2go.net"] }
+    "lists A"     = { records = ["52.73.170.245"] }
+    "lists AAAA"  = { records = ["2600:1f18:1a34:e402:2eef:927e:e25b:2215"] }
+    "lists SSHFP" = { records = ["1 2 5fda256f6c413c5f1909a2dd0507858664d665e9b577ba8de5a3b50139fa0e65"] }
+    "lists TXT"   = { ttl = 60, records = ["v=spf1 a ip4:3.91.25.204 -all"] }
+    "mail TXT"    = { ttl = 3600, records = ["v=spf1 a -all"] }
     "mg2026._domainkey TXT" = {
       records = [
         "k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv7nfIx51lcHaEvjyFqexHZQBFnvTkLTKbpIdI6NI3wQjMIZNQC2bxLwmi3Ufcn/TSMoJJ8jsrClPfH9fa4HgZS/qa99CSli9sKJlWjIGsyM12NnjB2t0W0o+agEflRY7ysCYcRRRoJUkdzhiT8vK/Zb8u5Zhs1YHTQMfNYtU65lB+R3AlQGS4MZt5UQLDoddftE2S\" \"gjbLqXxtBpXJApJzYsjNr5TjH/975UxCSJkty8YojWLENaGU4hL3nYDdPPQjFbpwZYS7Y912hFE2Vw17g1syXsNb/us5dKxc8cxOdh7U9ef9oDi1TFgoZ7n6IXA4mXI10Ny8NCKW34s5rcuyQIDAQAB",
@@ -80,10 +86,12 @@ locals {
     "prod A"                   = { records = ["52.201.132.206"] }
     "reg A"                    = { records = ["3.231.139.43"] }
     "reg AAAA"                 = { records = ["2600:1f18:1a34:e405:8d57:c5fd:7a6c:c57c"] }
+    "reg SSHFP"                = { records = ["1 2 be5b83df7190a6c87c0ef5ee0235b876034c6d5a692d9f982a6ed50ffdc739df"] }
     "register CNAME"           = { records = ["reg.socallinuxexpo.org"] }
     "s955060._domainkey CNAME" = { records = ["dkim.smtp2go.net"] }
     "scale-web-origin A"       = { records = ["23.21.71.118"] }
     "scale-web-origin AAAA"    = { records = ["2600:1f18:1a34:e405:d8b0:f8bb:486:7b23"] }
+    "scale-web-origin SSHFP"   = { records = ["1 2 e2120a346de5861faaf9d6ffc5ec19936265f73d040740b612df85ed9c9a4c11"] }
     "www A" = {
       ttl = 60
       records = [
@@ -102,9 +110,10 @@ locals {
         "2a04:4e42:600::311",
       ]
     }
-    "www-prod CNAME"   = { records = ["scale-web-origin.socallinuxexpo.org"] }
-    "www-staging A"    = { records = ["13.221.189.107"] }
-    "www-staging AAAA" = { records = ["2600:1f18:1a34:e405:6d13:8c4b:565b:ea38"] }
+    "www-prod CNAME"    = { records = ["scale-web-origin.socallinuxexpo.org"] }
+    "www-staging A"     = { records = ["13.221.189.107"] }
+    "www-staging AAAA"  = { records = ["2600:1f18:1a34:e405:6d13:8c4b:565b:ea38"] }
+    "www-staging SSHFP" = { records = ["1 2 238ca098c6683e40865d1c5db92bfaa31ec8329bb125efdce8a14f65d1e4c3c5"] }
     "_dmarc TXT" = {
       ttl = 3600
       records = [
