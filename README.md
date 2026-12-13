@@ -1,2 +1,107 @@
 # scale-tf
-SCALE Terraform
+
+Terraform for SCALE's AWS account (`scaleconf`, us-east-1).
+
+Currently managed:
+
+* **DNS** for SCALE's six domains, socallinuxexpo.{org,com,net} and
+  southerncalifornialinuxexpo.{org,com,net} (`dns_socallinuxexpo.tf`).
+  All six always carry identical records, defined once.
+* **DNSSEC**: signing for the socallinuxexpo.{org,com,net} zones, the KMS key
+  behind it, and the alerting for it (`dnssec.tf`).
+
+The account also hosts zones for other events (LinuxFests, Texas Linux Fest,
+SunSecCon, Cloud Native Days). Those are not SCALE's and are not managed here.
+
+Everything else in the account (EC2, RDS, S3, CloudFront, IAM, ...) is still
+managed through the console for now.
+
+## Setup
+
+You need Terraform >= 1.10 and the AWS CLI v2. Sign in with your console
+credentials:
+
+```
+aws login --profile scale      # region: us-east-1
+export AWS_PROFILE=scale
+terraform init
+```
+
+State is kept in the `scaleconf-terraform-state` S3 bucket with S3-native
+locking, so several people can work on this safely.
+
+## Making a DNS change
+
+Edit `socallinuxexpo_records` in `dns_socallinuxexpo.tf`; the change applies
+to all six domains. Each record is one entry, keyed `"<label> <TYPE>"`, with
+`@` for the apex:
+
+```hcl
+"www A"      = { records = ["23.21.71.118"] }
+"@ MX"       = { ttl = 3600, records = ["1 smtp.google.com"] }
+"_dmarc TXT" = { records = ["v=DMARC1; p=quarantine; ..."] }
+"@ A"        = { alias = { name = "d123.cloudfront.net", zone_id = "Z2FDTNDATAQYW2" } }
+```
+
+`ttl` defaults to 300. TXT values are written without surrounding quotes.
+
+Then open a pull request. CI runs `terraform plan` and posts the result as a
+comment on the PR; read it before merging. **Merging to `main` applies it.**
+
+Please don't edit DNS in the console any more: the next plan will try to
+revert it.
+
+To try a change locally first, `terraform plan` works with your own
+credentials. Avoid running `terraform apply` by hand; let CI do it, so `main`
+always matches what's live.
+
+## CI
+
+`.github/workflows/terraform.yml`:
+
+* **Pull requests**: `fmt` check, `validate`, `plan`. Logs in to AWS as the
+  read-only `scale-tf-plan` role.
+* **Push to `main`**: plans again and applies, as `scale-tf-apply`, in the
+  `production` environment.
+
+**PRs must come from a branch in this repo, not a fork.** GitHub never gives
+fork PRs AWS credentials, so they can't be planned, and the plan check fails
+on them with a message saying so. If you don't have push access, ask a
+maintainer to push your branch.
+
+Every PR also runs:
+
+* **DCO Check**: every commit needs a `Signed-off-by:` line (`git commit -s`).
+* **main-branch-check** (part of the terraform workflow, via
+  [main-branch-check-action](https://github.com/jaymzh/main-branch-check-action)):
+  fails if the last apply on `main` failed, so nothing else merges while
+  `main` and what's live disagree. If your PR is the fix, put
+  `[ci override_main_branch_checks terraform]` in its description.
+* **All checks pass**: a single check that waits for all the others.
+
+Both roles are defined in `bootstrap/`, which CI never touches: it is applied
+by hand by an admin, so no PR can widen what CI is allowed to do. The apply
+role can only change SCALE's six hosted zones and the DNSSEC key, topic and
+alarms. When this repo starts managing something new, add the permissions in
+`bootstrap/` first.
+
+### One-time setup
+
+1. Create the `socallinuxexpo/scale-tf` repo on GitHub.
+2. Apply the bootstrap, as an admin:
+   `cd bootstrap && terraform init && terraform apply`
+3. In the repo's settings, create an environment named `production` and
+   limit its deployment branches to `main`. Optionally add required
+   reviewers, so every apply needs a click.
+4. Protect `main`: require PRs, and require the "All checks pass" check
+   (which covers the others). Also require branches to be up to date before
+   merging, so a PR's plan and main-branch check are never stale.
+
+Zones and the DNSSEC KMS key have `prevent_destroy` set. Removing a domain
+is deliberately a two-step job.
+
+## Not managed (on purpose)
+
+* SOA and apex NS records, which Route 53 creates with each zone.
+* DNS zones belonging to other events hosted in this account.
+* Resources owned by CloudFormation stacks (Datadog, Sedai, Usage.ai).

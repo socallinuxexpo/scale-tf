@@ -1,0 +1,125 @@
+# DNSSEC signing for the socallinuxexpo.* zones.
+#
+# All three zones share one KMS key (ECC_NIST_P256, as Route 53 requires;
+# it must live in us-east-1). Each zone has its own key-signing key (KSK).
+#
+# Rotating a KSK is a multi-step process involving the DS records at the
+# registrar: see https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-configuring-dnssec-ksk.html
+# Do not remove or rename a KSK here without doing that first, or the zone
+# will stop validating.
+
+locals {
+  dnssec_zones = {
+    socallinuxexpo_org = { zone_id = module.socallinuxexpo["socallinuxexpo.org"].zone_id, ksk = "socallinuxexpo_org_ksk_2026" }
+    socallinuxexpo_com = { zone_id = module.socallinuxexpo["socallinuxexpo.com"].zone_id, ksk = "socallinuxexpo_com_ksk_2026" }
+    socallinuxexpo_net = { zone_id = module.socallinuxexpo["socallinuxexpo.net"].zone_id, ksk = "socallinuxexpo_net_ksk_2026" }
+  }
+}
+
+data "aws_caller_identity" "current" {}
+
+resource "aws_kms_key" "dnssec_ksk" {
+  customer_master_key_spec = "ECC_NIST_P256"
+  key_usage                = "SIGN_VERIFY"
+  deletion_window_in_days  = 30
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Id      = "dnssec-policy"
+    Statement = [
+      {
+        Sid       = "Enable IAM User Permissions"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "Allow Route 53 DNSSEC Service"
+        Effect    = "Allow"
+        Principal = { Service = "dnssec-route53.amazonaws.com" }
+        Action    = ["kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+          ArnLike      = { "aws:SourceArn" = "arn:aws:route53:::hostedzone/*" }
+        }
+      },
+      {
+        Sid       = "Allow Route 53 DNSSEC to CreateGrant"
+        Effect    = "Allow"
+        Principal = { Service = "dnssec-route53.amazonaws.com" }
+        Action    = "kms:CreateGrant"
+        Resource  = "*"
+        Condition = {
+          Bool = { "kms:GrantIsForAWSResource" = "true" }
+        }
+      },
+    ]
+  })
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "aws_kms_alias" "dnssec_ksk" {
+  name          = "alias/socallinuxexpo-org-dnssec-ksk"
+  target_key_id = aws_kms_key.dnssec_ksk.key_id
+}
+
+resource "aws_route53_key_signing_key" "this" {
+  for_each = local.dnssec_zones
+
+  hosted_zone_id             = each.value.zone_id
+  key_management_service_arn = aws_kms_key.dnssec_ksk.arn
+  name                       = each.value.ksk
+}
+
+resource "aws_route53_hosted_zone_dnssec" "this" {
+  for_each = local.dnssec_zones
+
+  hosted_zone_id = aws_route53_key_signing_key.this[each.key].hosted_zone_id
+}
+
+# Alerting. Note: only socallinuxexpo.org has alarms today.
+
+resource "aws_sns_topic" "dnssec_alerts" {
+  name = "route53-dnssec-alerts"
+}
+
+resource "aws_sns_topic_subscription" "dnssec_alerts_email" {
+  topic_arn = aws_sns_topic.dnssec_alerts.arn
+  protocol  = "email"
+  endpoint  = "scale-infra@lists.linuxfests.org"
+}
+
+resource "aws_cloudwatch_metric_alarm" "dnssec_internal_failure" {
+  alarm_name          = "socallinuxexpo.org DNSSEC internal failure"
+  namespace           = "AWS/Route53"
+  metric_name         = "DNSSECInternalFailure"
+  dimensions          = { HostedZoneId = module.socallinuxexpo["socallinuxexpo.org"].zone_id }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.dnssec_alerts.arn]
+}
+
+resource "aws_cloudwatch_metric_alarm" "dnssec_ksk_needs_action" {
+  alarm_name          = "socallinuxexpo.org DNSSEC keys need action"
+  namespace           = "AWS/Route53"
+  metric_name         = "DNSSECKeySigningKeysNeedingAction"
+  dimensions          = { HostedZoneId = module.socallinuxexpo["socallinuxexpo.org"].zone_id }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "missing"
+  alarm_actions       = [aws_sns_topic.dnssec_alerts.arn]
+}
