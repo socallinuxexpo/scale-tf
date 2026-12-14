@@ -76,8 +76,8 @@ data "aws_kms_alias" "dnssec_ksk" {
   name = "alias/socallinuxexpo-org-dnssec-ksk"
 }
 
-# The EC2 resources managed in ../ec2.tf. CI may only touch these; keep this
-# list in step with that file.
+# The EC2 resources managed in ../ec2.tf and ../rds.tf. CI may only touch
+# these; keep these lists in step with those files.
 locals {
   scale_instance_ids = [
     "i-0c1307b7c23540cc1", # scale-web-centos10
@@ -89,6 +89,9 @@ locals {
     "sg-0ca44a0a49d8326fb", # scale-web
     "sg-0c61df5487f85dd0a", # scale-scalereg
     "sg-0bdf33e6b57b5daf0", # scale-lists
+    "sg-0ad81110d226d3b64", # drupal-db
+    "sg-0a2997377acf9310e", # scalereg-db
+    "sg-04f399a55724a9fa3", # mailman3-db
   ]
   scale_eip_allocation_ids = [
     "eipalloc-088a1fa72adef14a2", # scale-web-centos10
@@ -128,6 +131,29 @@ locals {
     "s3:PutMetricsConfiguration",
     "s3:PutAnalyticsConfiguration",
   ]
+}
+
+# The RDS clusters managed in ../rds.tf (each has one instance,
+# "<cluster>-instance-1"), and its custom cluster parameter group.
+locals {
+  scale_rds_clusters = [
+    "scale-drupal-newsite",
+    "scale-drupal-newsite-staging1",
+    "scalereg",
+    "mailman3",
+  ]
+  scale_rds_cluster_parameter_groups = ["scale-drupal"]
+
+  rds_arn = "arn:aws:rds:us-east-1:${data.aws_caller_identity.current.account_id}"
+
+  scale_rds_cluster_arns  = [for c in local.scale_rds_clusters : "${local.rds_arn}:cluster:${c}"]
+  scale_rds_instance_arns = [for c in local.scale_rds_clusters : "${local.rds_arn}:db:${c}-instance-1"]
+  scale_rds_cpg_arns      = [for g in local.scale_rds_cluster_parameter_groups : "${local.rds_arn}:cluster-pg:${g}"]
+  # Parameter groups the clusters and instances may be pointed at.
+  rds_assignable_pg_arns = concat(local.scale_rds_cpg_arns, [
+    "${local.rds_arn}:cluster-pg:default.aurora-mysql8.0",
+    "${local.rds_arn}:pg:default.aurora-mysql8.0",
+  ])
 }
 
 # For each instance's root volume and primary network interface.
@@ -229,6 +255,8 @@ data "aws_iam_policy_document" "read" {
       "cloudwatch:Describe*",
       "cloudwatch:List*",
       "ec2:Describe*",
+      "rds:Describe*",
+      "rds:ListTagsForResource",
     ]
     resources = ["*"]
   }
@@ -350,6 +378,44 @@ data "aws_iam_policy_document" "write" {
     sid       = "ScaleS3"
     actions   = local.scale_s3_config_actions
     resources = local.scale_s3_bucket_arns
+  }
+
+  # No creating or deleting: CI can't replace a database.
+  statement {
+    sid     = "ScaleRds"
+    actions = ["rds:ModifyDBCluster", "rds:ModifyDBInstance"]
+    resources = concat(
+      local.scale_rds_cluster_arns,
+      local.scale_rds_instance_arns,
+      local.rds_assignable_pg_arns,
+    )
+  }
+
+  statement {
+    sid = "ScaleRdsTagsAndParams"
+    actions = [
+      "rds:AddTagsToResource",
+      "rds:RemoveTagsFromResource",
+      "rds:ModifyDBClusterParameterGroup",
+      "rds:ResetDBClusterParameterGroup",
+    ]
+    resources = concat(
+      local.scale_rds_cluster_arns,
+      local.scale_rds_instance_arns,
+      local.scale_rds_cpg_arns,
+    )
+  }
+
+  # For enhanced monitoring (mailman3).
+  statement {
+    sid       = "RdsMonitoringRole"
+    actions   = ["iam:PassRole"]
+    resources = ["arn:aws:iam::${local.account_id}:role/rds-monitoring-role"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["monitoring.rds.amazonaws.com"]
+    }
   }
 }
 
@@ -516,6 +582,29 @@ data "aws_iam_policy_document" "deny_console_changes" {
     effect    = "Deny"
     actions   = concat(local.scale_s3_config_actions, ["s3:DeleteBucket"])
     resources = local.scale_s3_bucket_arns
+  }
+
+  # ModifyDBCluster/ModifyDBInstance stay allowed: they're also how master
+  # passwords are reset, and IAM can't tell that apart from a config change.
+  # Config changes made that way show up as drift in the next plan. Reboot,
+  # failover, start/stop and snapshots stay allowed too.
+  statement {
+    sid    = "ScaleRdsViaTerraformOnly"
+    effect = "Deny"
+    actions = [
+      "rds:DeleteDBCluster",
+      "rds:DeleteDBInstance",
+      "rds:AddTagsToResource",
+      "rds:RemoveTagsFromResource",
+      "rds:ModifyDBClusterParameterGroup",
+      "rds:ResetDBClusterParameterGroup",
+      "rds:DeleteDBClusterParameterGroup",
+    ]
+    resources = concat(
+      local.scale_rds_cluster_arns,
+      local.scale_rds_instance_arns,
+      local.scale_rds_cpg_arns,
+    )
   }
 }
 
