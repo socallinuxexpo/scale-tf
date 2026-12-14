@@ -12,11 +12,15 @@ Currently managed:
 * **DNSSEC**: signing for the same six domains, the KMS key behind it, and
   alarms for each (`dnssec.tf`). Signing only takes effect once a domain's
   DS record is at the registrar; `dnssec.tf` says how to get the values.
+* **EC2** for SCALE's four instances (web, web staging, reg, lists), their
+  Elastic IPs and security groups (`ec2.tf`). Root volumes and network
+  interfaces are part of each instance. Key pairs are referenced by name, not
+  managed.
 
 The account also hosts zones for other events (LinuxFests, Texas Linux Fest,
 SunSecCon, Cloud Native Days). Those are not SCALE's and are not managed here.
 
-Everything else in the account (EC2, RDS, S3, CloudFront, IAM, ...) is still
+Everything else in the account (RDS, S3, CloudFront, IAM, ...) is still
 managed through the console for now.
 
 ## Setup
@@ -84,8 +88,10 @@ Every PR also runs:
 
 Both roles are defined in `bootstrap/`, which CI never touches: it is applied
 by hand by an admin, so no PR can widen what CI is allowed to do. The apply
-role can only change SCALE's six hosted zones and the DNSSEC key, topic and
-alarms. When this repo starts managing something new, add the permissions in
+role can only change SCALE's six hosted zones, the DNSSEC key, topic and
+alarms, and SCALE's EC2 instances, EIPs and security groups (listed by ID in
+`bootstrap/`). It can't create or terminate instances or release EIPs, so a
+plan that wants to replace one fails at apply rather than doing it. When this repo starts managing something new, add the permissions in
 `bootstrap/` first.
 
 ### One-time setup
@@ -100,14 +106,18 @@ alarms. When this repo starts managing something new, add the permissions in
    (which covers the others). Also require branches to be up to date before
    merging, so a PR's plan and main-branch check are never stale.
 
-Zones and the DNSSEC KMS key have `prevent_destroy` set. Removing a domain
+Zones, the DNSSEC KMS key, EC2 instances and EIPs have `prevent_destroy` set. Removing a domain
 is deliberately a two-step job.
 
 ## Console changes are blocked
 
 The `scale-dns-terraform-only` IAM policy, defined in `bootstrap/`, explicitly
 denies changes to everything this repo manages: records, zones and DNSSEC on
-SCALE's six domains, plus the DNSSEC key, alert topic and alarms. It's
+SCALE's six domains, plus the DNSSEC key, alert topic and alarms. It also
+denies changing the configuration of SCALE's EC2 instances, EIPs and security
+groups (attributes, tags, rules, associations) and terminating or releasing
+them. Starting, stopping, rebooting and snapshotting the instances is still
+allowed. (Its name predates the EC2 part.) It's
 attached to the `admin` group, and to `ilan` (who also has admin access
 attached directly). An explicit deny beats `AdministratorAccess`, so admins
 can still *see* everything in the console but can't change it. The CI apply
@@ -115,9 +125,9 @@ role isn't affected.
 
 Other events' DNS zones in this account aren't covered.
 
-### Emergency DNS changes
+### Emergency changes
 
-If DNS must change faster than a PR can merge, or CI itself is broken, any
+If DNS or EC2 must change faster than a PR can merge, or CI itself is broken, any
 admin can detach the policy. Nothing stops admins from editing IAM, so this is
 a guardrail, not a lock.
 
@@ -156,3 +166,6 @@ IAM itself is the problem.
 * SOA and apex NS records, which Route 53 creates with each zone.
 * DNS zones belonging to other events hosted in this account.
 * Resources owned by CloudFormation stacks (Datadog, Sedai, Usage.ai).
+* EC2 instances for other events (`linuxfests-reg*`), and their EIP and
+  security groups.
+* EC2 key pairs, and EBS volumes not attached to a managed instance.

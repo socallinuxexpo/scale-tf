@@ -76,6 +76,68 @@ data "aws_kms_alias" "dnssec_ksk" {
   name = "alias/socallinuxexpo-org-dnssec-ksk"
 }
 
+# The EC2 resources managed in ../ec2.tf. CI may only touch these; keep this
+# list in step with that file.
+locals {
+  scale_instance_ids = [
+    "i-0c1307b7c23540cc1", # scale-web-centos10
+    "i-06a3119512aa64b28", # scale-web-centos10-staging
+    "i-04af2a977339ac9e4", # scale-reg-centos10
+    "i-03bd05ea400e7bf35", # scale-lists-centos9
+  ]
+  scale_security_group_ids = [
+    "sg-0ca44a0a49d8326fb", # scale-web
+    "sg-0c61df5487f85dd0a", # scale-scalereg
+    "sg-0bdf33e6b57b5daf0", # scale-lists
+  ]
+  scale_eip_allocation_ids = [
+    "eipalloc-088a1fa72adef14a2", # scale-web-centos10
+    "eipalloc-0b28b9d663818cdaa", # scale-reg-centos10
+    "eipalloc-037183eab67108a29", # scale-lists-centos9
+  ]
+}
+
+# For each instance's root volume and primary network interface.
+data "aws_instance" "scale" {
+  for_each = toset(local.scale_instance_ids)
+
+  instance_id = each.key
+}
+
+locals {
+  ec2_arn = "arn:aws:ec2:us-east-1:${data.aws_caller_identity.current.account_id}"
+
+  scale_ec2_arns = concat(
+    [for id in local.scale_instance_ids : "${local.ec2_arn}:instance/${id}"],
+    [for i in data.aws_instance.scale : "${local.ec2_arn}:volume/${one(i.root_block_device).volume_id}"],
+    [for i in data.aws_instance.scale : "${local.ec2_arn}:network-interface/${i.network_interface_id}"],
+    [for id in local.scale_security_group_ids : "${local.ec2_arn}:security-group/${id}"],
+    [for id in local.scale_eip_allocation_ids : "${local.ec2_arn}:elastic-ip/${id}"],
+  )
+
+  # Changes to the above that would make them differ from ../ec2.tf. CI may
+  # make these; admins may not (see the guardrail below). Creating,
+  # terminating and releasing are deliberately not here: CI can't replace an
+  # instance or EIP, and admins can't delete one.
+  scale_ec2_config_actions = [
+    "ec2:CreateTags",
+    "ec2:DeleteTags",
+    "ec2:ModifyInstanceAttribute",
+    "ec2:ModifyInstanceMetadataOptions",
+    "ec2:ModifyVolume",
+    "ec2:ModifyNetworkInterfaceAttribute",
+    "ec2:AuthorizeSecurityGroupIngress",
+    "ec2:AuthorizeSecurityGroupEgress",
+    "ec2:RevokeSecurityGroupIngress",
+    "ec2:RevokeSecurityGroupEgress",
+    "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+    "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+    "ec2:ModifySecurityGroupRules",
+    "ec2:AssociateAddress",
+    "ec2:DisassociateAddress",
+  ]
+}
+
 locals {
   account_id = data.aws_caller_identity.current.account_id
   zone_arns  = [for z in data.aws_route53_zone.scale : z.arn]
@@ -127,6 +189,7 @@ data "aws_iam_policy_document" "read" {
       "sns:List*",
       "cloudwatch:Describe*",
       "cloudwatch:List*",
+      "ec2:Describe*",
     ]
     resources = ["*"]
   }
@@ -216,6 +279,13 @@ data "aws_iam_policy_document" "write" {
     ]
     resources = [for d in local.alarm_prefixes : "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${d}*"]
   }
+
+  # Changing an instance type needs a stop and start.
+  statement {
+    sid       = "ScaleEc2"
+    actions   = concat(local.scale_ec2_config_actions, ["ec2:StopInstances", "ec2:StartInstances"])
+    resources = local.scale_ec2_arns
+  }
 }
 
 # --- Roles -------------------------------------------------------------------
@@ -268,7 +338,7 @@ output "apply_role_arn" {
 # Viewing (Get/List/Describe) stays allowed.
 #
 # This is a guardrail, not a lock: admins can still detach it. That's the
-# break-glass procedure; see "Emergency DNS changes" in the README.
+# break-glass procedure; see "Emergency changes" in the README.
 
 locals {
   dnssec_alerts_topic_arn = "arn:aws:sns:us-east-1:${local.account_id}:route53-dnssec-alerts"
@@ -358,6 +428,20 @@ data "aws_iam_policy_document" "deny_console_changes" {
       "cloudwatch:UntagResource",
     ]
     resources = [for d in local.alarm_prefixes : "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${d}*"]
+  }
+
+  # Start, stop, reboot, snapshots and the like stay allowed: Terraform
+  # doesn't track them, and admins need them for day-to-day ops.
+  statement {
+    sid    = "ScaleEc2ViaTerraformOnly"
+    effect = "Deny"
+    actions = concat(local.scale_ec2_config_actions, [
+      "ec2:TerminateInstances",
+      "ec2:DetachVolume",
+      "ec2:DeleteSecurityGroup",
+      "ec2:ReleaseAddress",
+    ])
+    resources = local.scale_ec2_arns
   }
 }
 
