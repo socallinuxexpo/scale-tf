@@ -66,7 +66,9 @@ jobs:
         id: plan
         run: |
           set +e
-          terraform plan -no-color -detailed-exitcode -out=tfplan > plan.txt 2>&1
+          # No state lock: a plan never writes state, and taking the lock here
+          # would make a concurrent apply on main fail.
+          terraform plan -no-color -lock=false -detailed-exitcode -out=tfplan > plan.txt 2>&1
           rc=$?
           set -e
           cat plan.txt
@@ -119,7 +121,7 @@ jobs:
       actions: read
       pull-requests: write # it comments on the PR when main is red
     steps:
-      - uses: jaymzh/main-branch-check-action@21f9da60561ce898179e9ac5ceea1576d81383d9 # v1.0.5
+      - uses: jaymzh/main-branch-check-action@525a7af5ef3b01bc74d4474b1fd54def2cdb1878 # main
         with:
           gh_token: ${{ secrets.GITHUB_TOKEN }}
           workflow_ref: ${{ github.workflow_ref }}

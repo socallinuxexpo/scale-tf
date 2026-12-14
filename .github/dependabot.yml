@@ -1,0 +1,28 @@
+version: 2
+updates:
+  # GitHub Actions are pinned to commit SHAs. Dependabot bumps the SHA (and
+  # the version comment after it) when a new release is tagged, or, for an
+  # action pinned to a branch commit like main-branch-check-action, when that
+  # branch moves.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      all-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  # The AWS provider (versions.tf and .terraform.lock.hcl), for both the
+  # main config and bootstrap/. Every bump gets a PR plan, so you see what
+  # (if anything) it changes before merging.
+  - package-ecosystem: terraform
+    directories:
+      - /
+      - /bootstrap
+    schedule:
+      interval: monthly
+    groups:
+      all-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
