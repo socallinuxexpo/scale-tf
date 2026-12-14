@@ -1,5 +1,7 @@
 # scale-tf
 
+[![terraform](https://github.com/socallinuxexpo/scale-tf/actions/workflows/terraform.yml/badge.svg)](https://github.com/socallinuxexpo/scale-tf/actions/workflows/terraform.yml)
+
 Terraform for SCALE's AWS account (`scaleconf`, us-east-1).
 
 Currently managed:
