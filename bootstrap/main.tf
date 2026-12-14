@@ -142,13 +142,6 @@ data "aws_iam_policy_document" "read" {
     actions   = ["s3:GetObject"]
     resources = ["arn:aws:s3:::${local.state_bucket}/${local.state_key}"]
   }
-
-  # Plans take the state lock too, so concurrent runs don't race.
-  statement {
-    sid       = "StateLock"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["arn:aws:s3:::${local.state_bucket}/${local.state_key}.tflock"]
-  }
 }
 
 # --- Write access, apply role only -------------------------------------------
@@ -158,6 +151,14 @@ data "aws_iam_policy_document" "write" {
     sid       = "StateWrite"
     actions   = ["s3:PutObject"]
     resources = ["arn:aws:s3:::${local.state_bucket}/${local.state_key}"]
+  }
+
+  # Only applies take the state lock. PR plans run with -lock=false, so a
+  # plan can never hold the lock and make an apply on main fail.
+  statement {
+    sid       = "StateLock"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["arn:aws:s3:::${local.state_bucket}/${local.state_key}.tflock"]
   }
 
   statement {
