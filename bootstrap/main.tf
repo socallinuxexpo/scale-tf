@@ -97,6 +97,39 @@ locals {
   ]
 }
 
+# The S3 buckets managed in ../s3.tf. CI gets their bucket-level settings
+# only, never their objects: several hold database backups.
+locals {
+  scale_s3_buckets = [
+    "scale-ami-images",
+    "scale-drupal-backups",
+    "scale-drupal-static",
+    "scale-legacy-web",
+    "scale-listmonk-backups",
+    "scale-mailman-backups",
+    "scale-packages",
+    "scale-video",
+    "scale16x-files",
+  ]
+  scale_s3_bucket_arns = [for b in local.scale_s3_buckets : "arn:aws:s3:::${b}"]
+
+  # Changing bucket settings (not objects). s3:PutBucket* doesn't include
+  # PutObject. Deleting a lifecycle configuration or ownership controls is
+  # authorized by the matching Put action.
+  scale_s3_config_actions = [
+    "s3:PutBucket*",
+    "s3:DeleteBucketPolicy",
+    "s3:PutLifecycleConfiguration",
+    "s3:PutEncryptionConfiguration",
+    "s3:PutAccelerateConfiguration",
+    "s3:PutReplicationConfiguration",
+    "s3:PutIntelligentTieringConfiguration",
+    "s3:PutInventoryConfiguration",
+    "s3:PutMetricsConfiguration",
+    "s3:PutAnalyticsConfiguration",
+  ]
+}
+
 # For each instance's root volume and primary network interface.
 data "aws_instance" "scale" {
   for_each = toset(local.scale_instance_ids)
@@ -194,6 +227,25 @@ data "aws_iam_policy_document" "read" {
     resources = ["*"]
   }
 
+  # Bucket settings, not objects: no s3:Get* (it includes GetObject).
+  # ListBucket is needed for HeadBucket; it lists object names only.
+  statement {
+    sid = "ScaleBucketSettings"
+    actions = [
+      "s3:ListBucket",
+      "s3:GetBucket*",
+      "s3:GetLifecycleConfiguration",
+      "s3:GetEncryptionConfiguration",
+      "s3:GetAccelerateConfiguration",
+      "s3:GetReplicationConfiguration",
+      "s3:GetIntelligentTieringConfiguration",
+      "s3:GetInventoryConfiguration",
+      "s3:GetMetricsConfiguration",
+      "s3:GetAnalyticsConfiguration",
+    ]
+    resources = local.scale_s3_bucket_arns
+  }
+
   statement {
     sid       = "StateList"
     actions   = ["s3:ListBucket"]
@@ -285,6 +337,13 @@ data "aws_iam_policy_document" "write" {
     sid       = "ScaleEc2"
     actions   = concat(local.scale_ec2_config_actions, ["ec2:StopInstances", "ec2:StartInstances"])
     resources = local.scale_ec2_arns
+  }
+
+  # No creating or deleting buckets, and nothing on objects.
+  statement {
+    sid       = "ScaleS3"
+    actions   = local.scale_s3_config_actions
+    resources = local.scale_s3_bucket_arns
   }
 }
 
@@ -443,6 +502,15 @@ data "aws_iam_policy_document" "deny_console_changes" {
     ])
     resources = local.scale_ec2_arns
   }
+
+  # Bucket settings and deleting the bucket. Objects are untouched: uploads,
+  # downloads and deletes work as before.
+  statement {
+    sid       = "ScaleS3ViaTerraformOnly"
+    effect    = "Deny"
+    actions   = concat(local.scale_s3_config_actions, ["s3:DeleteBucket"])
+    resources = local.scale_s3_bucket_arns
+  }
 }
 
 resource "aws_iam_policy" "deny_console_changes" {
@@ -463,4 +531,127 @@ resource "aws_iam_user_policy_attachment" "deny_console_changes" {
 
   user       = each.key
   policy_arn = aws_iam_policy.deny_console_changes.arn
+}
+
+# --- State bucket --------------------------------------------------------------
+#
+# Holds the state for both this config and the main one. It's managed here,
+# not in the main config, so CI can never change it.
+#
+# It holds this config's own state too, so it has to exist before
+# `terraform init`: Terraform can manage it, but can't create it from scratch.
+# It was made by hand and imported.
+#
+# The console guardrail above doesn't cover it: admins apply this config, so
+# denying them changes here would block their own applies.
+
+resource "aws_s3_bucket" "state" {
+  bucket = local.state_bucket
+
+  tags = {
+    Purpose = "terraform-state"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# Every earlier state is kept, so a bad apply or a corrupted state can be
+# rolled back.
+resource "aws_s3_bucket_versioning" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# Old state versions are kept for a year after they're replaced, and the 10
+# most recent are always kept, however old. Current state is never expired.
+resource "aws_s3_bucket_lifecycle_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  # Must wait for versioning, or S3 may reject noncurrent-version rules.
+  depends_on = [aws_s3_bucket_versioning.state]
+
+  rule {
+    id     = "expire-old-state-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days           = 365
+      newer_noncurrent_versions = 10
+    }
+
+    # Each lock release deletes the .tflock object, which in a versioned
+    # bucket leaves a delete marker. Once no versions remain under a marker,
+    # remove it.
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+    bucket_key_enabled       = true
+    blocked_encryption_types = ["SSE-C"]
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  block_public_acls       = true
+  ignore_public_acls      = true
+  block_public_policy     = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "state" {
+  bucket = aws_s3_bucket.state.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+# These adopted the hand-made bucket. Once applied they are no-ops and can be
+# deleted.
+
+import {
+  to = aws_s3_bucket.state
+  id = "scaleconf-terraform-state"
+}
+
+import {
+  to = aws_s3_bucket_versioning.state
+  id = "scaleconf-terraform-state"
+}
+
+import {
+  to = aws_s3_bucket_server_side_encryption_configuration.state
+  id = "scaleconf-terraform-state"
+}
+
+import {
+  to = aws_s3_bucket_public_access_block.state
+  id = "scaleconf-terraform-state"
+}
+
+import {
+  to = aws_s3_bucket_ownership_controls.state
+  id = "scaleconf-terraform-state"
 }
