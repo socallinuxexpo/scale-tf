@@ -16,11 +16,14 @@ Currently managed:
   Elastic IPs and security groups (`ec2.tf`). Root volumes and network
   interfaces are part of each instance. Key pairs are referenced by name, not
   managed.
+* **S3**: the settings of SCALE's nine buckets (`s3.tf`): encryption,
+  lifecycle rules, ownership controls and public access blocks. Not the
+  objects in them.
 
 The account also hosts zones for other events (LinuxFests, Texas Linux Fest,
 SunSecCon, Cloud Native Days). Those are not SCALE's and are not managed here.
 
-Everything else in the account (RDS, S3, CloudFront, IAM, ...) is still
+Everything else in the account (RDS, CloudFront, IAM, ...) is still
 managed through the console for now.
 
 ## Setup
@@ -34,8 +37,9 @@ export AWS_PROFILE=scale
 terraform init
 ```
 
-State is kept in the `scaleconf-terraform-state` S3 bucket with S3-native
-locking, so several people can work on this safely.
+State is kept in the versioned `scaleconf-terraform-state` S3 bucket, with
+S3-native locking, so several people can work on this safely. The bucket is
+managed in `bootstrap/`, so CI can't change it.
 
 ## Making a DNS change
 
@@ -89,10 +93,12 @@ Every PR also runs:
 Both roles are defined in `bootstrap/`, which CI never touches: it is applied
 by hand by an admin, so no PR can widen what CI is allowed to do. The apply
 role can only change SCALE's six hosted zones, the DNSSEC key, topic and
-alarms, and SCALE's EC2 instances, EIPs and security groups (listed by ID in
-`bootstrap/`). It can't create or terminate instances or release EIPs, so a
-plan that wants to replace one fails at apply rather than doing it. When this repo starts managing something new, add the permissions in
-`bootstrap/` first.
+alarms, SCALE's EC2 instances, EIPs and security groups, and the settings of
+SCALE's S3 buckets (all listed in `bootstrap/`). It can't create or terminate
+instances, release EIPs, or create or delete buckets, so a plan that wants to
+replace one fails at apply rather than doing it. Neither role can read or
+write the objects in SCALE's buckets. When this repo starts managing something
+new, add the permissions in `bootstrap/` first.
 
 ### One-time setup
 
@@ -106,8 +112,8 @@ plan that wants to replace one fails at apply rather than doing it. When this re
    (which covers the others). Also require branches to be up to date before
    merging, so a PR's plan and main-branch check are never stale.
 
-Zones, the DNSSEC KMS key, EC2 instances and EIPs have `prevent_destroy` set. Removing a domain
-is deliberately a two-step job.
+Zones, the DNSSEC KMS key, EC2 instances, EIPs and S3 buckets have
+`prevent_destroy` set. Removing a domain is deliberately a two-step job.
 
 ## Console changes are blocked
 
@@ -117,8 +123,9 @@ SCALE's six domains, plus the DNSSEC key, alert topic and alarms. It also
 denies changing the configuration of SCALE's EC2 instances, EIPs and security
 groups (attributes, tags, rules, associations) and terminating or releasing
 them. Starting, stopping, rebooting and snapshotting the instances is still
-allowed. (Its name predates the EC2 part.) It's
-attached to the `admin` group, and to `ilan` (who also has admin access
+allowed. For SCALE's S3 buckets it denies changing their settings and
+deleting them; uploading, downloading and deleting objects is unaffected.
+(The policy's name predates the EC2 and S3 parts.) It's attached to the `admin` group, and to `ilan` (who also has admin access
 attached directly). An explicit deny beats `AdministratorAccess`, so admins
 can still *see* everything in the console but can't change it. The CI apply
 role isn't affected.
@@ -127,8 +134,8 @@ Other events' DNS zones in this account aren't covered.
 
 ### Emergency changes
 
-If DNS or EC2 must change faster than a PR can merge, or CI itself is broken, any
-admin can detach the policy. Nothing stops admins from editing IAM, so this is
+If DNS, EC2 or S3 settings must change faster than a PR can merge, or CI
+itself is broken, any admin can detach the policy. Nothing stops admins from editing IAM, so this is
 a guardrail, not a lock.
 
 1. Detach it from the admin group:
@@ -169,3 +176,5 @@ IAM itself is the problem.
 * EC2 instances for other events (`linuxfests-reg*`), and their EIP and
   security groups.
 * EC2 key pairs, and EBS volumes not attached to a managed instance.
+* Other events' S3 buckets (`linuxfests-*`, `www.linuxfests.org`,
+  `www.socalsecuritysummit.org`) and the CloudTrail logs bucket.
