@@ -1,6 +1,7 @@
 # scale-tf
 
 [![terraform](https://github.com/socallinuxexpo/scale-tf/actions/workflows/terraform.yml/badge.svg)](https://github.com/socallinuxexpo/scale-tf/actions/workflows/terraform.yml)
+[![lint](https://github.com/socallinuxexpo/scale-tf/actions/workflows/lint.yml/badge.svg)](https://github.com/socallinuxexpo/scale-tf/actions/workflows/lint.yml)
 
 Terraform for SCALE's AWS account (`scaleconf`, us-east-1).
 
@@ -70,10 +71,33 @@ always matches what's live.
 
 `.github/workflows/terraform.yml`:
 
-* **Pull requests**: `fmt` check, `validate`, `plan`. Logs in to AWS as the
+* **Pull requests**: `plan`, posted as a PR comment. Logs in to AWS as the
   read-only `scale-tf-plan` role.
 * **Push to `main`**: plans again and applies, as `scale-tf-apply`, in the
   `production` environment.
+
+`.github/workflows/lint.yml`, on every PR and push to `main`. It runs
+third-party tools, so it's a separate workflow with no AWS access, not part of
+the plan job:
+
+* **terraform**: `terraform fmt -check`, `validate` of both the main config
+  and `bootstrap/`, and [tflint](https://github.com/terraform-linters/tflint)
+  with the Terraform and AWS rulesets (configured in `.tflint.hcl`).
+* **workflows**: [actionlint](https://github.com/rhysd/actionlint) and
+  [zizmor](https://github.com/zizmorcore/zizmor) on `.github/workflows/`.
+
+To run the same Terraform checks locally, use `sj lint`
+([SugarJar](https://github.com/jaymzh/sugarjar); `sj spush` runs them before
+pushing), or run them directly:
+
+```
+terraform fmt -recursive
+scripts/validate.sh   # no AWS credentials needed
+scripts/tflint.sh     # needs tflint installed
+```
+
+Tool versions are pinned in `lint.yml` (and the AWS ruleset's in
+`.tflint.hcl`); Dependabot doesn't bump those, only the actions.
 
 **PRs must come from a branch in this repo, not a fork.** GitHub never gives
 fork PRs AWS credentials, so they can't be planned, and the plan check fails
