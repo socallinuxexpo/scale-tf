@@ -1,0 +1,94 @@
+name: lint
+
+# Checks that need no AWS credentials. They're kept apart from the plan job
+# on purpose: that job can assume an AWS role, and these run third-party
+# tools (tflint downloads its AWS plugin at runtime), which shouldn't get
+# anywhere near those credentials.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: 1.17.3
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  TFLINT_VERSION: v0.66.0
+  ACTIONLINT_VERSION: 1.7.12
+  # sha256 of actionlint_<version>_linux_amd64.tar.gz, from the release's
+  # checksums file. Update it with the version.
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  ZIZMOR_VERSION: 1.33.1
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      # Both root modules. No backend, so no credentials needed. The same
+      # script `sj lint` runs.
+      - name: terraform validate
+        run: scripts/validate.sh
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      # Rules and plugin versions are in .tflint.hcl. The same script
+      # `sj lint` runs.
+      - name: tflint
+        env:
+          # For downloading the AWS ruleset without hitting rate limits.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/tflint.sh --format compact
+
+  # The workflows themselves: they can assume the roles that change
+  # production, so they get checked too.
+  workflows:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Syntax, expression and shell (shellcheck) errors.
+      - name: actionlint
+        run: |
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum -c -
+          tar xzf "$tarball" actionlint
+          ./actionlint -color
+
+      # Security problems: injection, excessive permissions, unpinned
+      # actions, credential leaks.
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: ${{ env.ZIZMOR_VERSION }}
+          # Inline annotations on the PR instead of uploading to code
+          # scanning (which needs security-events: write).
+          advanced-security: false
+          annotations: true

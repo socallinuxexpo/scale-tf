@@ -8,6 +8,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Skip releases less than a week old: compromised releases are usually
+    # caught and pulled within days.
+    cooldown:
+      default-days: 7
     groups:
       all-minor-patch:
         patterns: ["*"]
@@ -22,6 +26,10 @@ updates:
       - /bootstrap
     schedule:
       interval: monthly
+    # Skip releases less than a week old: compromised releases are usually
+    # caught and pulled within days.
+    cooldown:
+      default-days: 7
     groups:
       all-minor-patch:
         patterns: ["*"]
