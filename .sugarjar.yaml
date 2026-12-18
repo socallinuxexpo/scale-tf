@@ -1,0 +1,8 @@
+on_push: [lint]
+lint:
+  - name: terraform fmt
+    command: terraform fmt -recursive
+  - name: terraform validate
+    command: scripts/validate.sh
+  - name: tflint
+    command: scripts/tflint.sh
