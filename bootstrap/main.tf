@@ -176,9 +176,15 @@ locals {
   zone_arns  = [for z in data.aws_route53_zone.scale : z.arn]
   oidc       = "token.actions.githubusercontent.com"
 
+  # The OIDC subjects each role trusts. Scheduled runs (the drift check) on
+  # main identify as ref:refs/heads/main; only merged code runs there, and the
+  # plan role is read-only.
   subjects = {
-    pull_request = "${local.github_subject_prefix}:pull_request"
-    production   = "${local.github_subject_prefix}:environment:production"
+    plan = [
+      "${local.github_subject_prefix}:pull_request",
+      "${local.github_subject_prefix}:ref:refs/heads/main",
+    ]
+    production = ["${local.github_subject_prefix}:environment:production"]
   }
 }
 
@@ -202,7 +208,7 @@ data "aws_iam_policy_document" "trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc}:sub"
-      values   = [each.value]
+      values   = each.value
     }
   }
 }
@@ -351,8 +357,8 @@ data "aws_iam_policy_document" "write" {
 
 resource "aws_iam_role" "plan" {
   name                 = "scale-tf-plan"
-  description          = "GitHub Actions: terraform plan on PRs to ${local.repo}"
-  assume_role_policy   = data.aws_iam_policy_document.trust["pull_request"].json
+  description          = "GitHub Actions: terraform plan on PRs to ${local.repo}, and drift checks"
+  assume_role_policy   = data.aws_iam_policy_document.trust["plan"].json
   max_session_duration = 3600
 }
 
