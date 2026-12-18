@@ -6,14 +6,19 @@ on:
     types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  # Drift check: see the drift job.
+  schedule:
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 permissions: {}
 
 # Never run two Terraform jobs against the same state at once, and never
-# cancel an apply part-way through.
+# cancel an apply part-way through. The drift check gets its own group: a
+# queued run in a group replaces the one queued before it, and a scheduled run
+# must never displace a pending apply.
 concurrency:
-  group: terraform-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: terraform-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'schedule' && 'drift' || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -108,8 +113,8 @@ jobs:
             gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file comment.md
           fi
 
-  # Fails PRs while the last run of this workflow on main (i.e. the last
-  # apply) is failing. If a PR is the fix, put
+  # Fails PRs while the last run of this workflow on main (an apply or a drift
+  # check) failed. If a PR is the fix, put
   # `[ci override_main_branch_checks terraform]` in its description.
   main-branch-check:
     if: github.event_name == 'pull_request'
@@ -123,8 +128,89 @@ jobs:
           gh_token: ${{ secrets.GITHUB_TOKEN }}
           workflow_ref: ${{ github.workflow_ref }}
 
+  # Every few hours, plans main against what's live, read-only. Any difference
+  # (say a change made in a console) fails the run, which turns main red, so
+  # main-branch-check blocks PRs until the drift is either added to the repo or
+  # deliberately reverted.
+  drift:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # to see whether an apply overlapped the check
+      contents: read
+      id-token: write # to log in to AWS with OIDC (the read-only plan role)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::355993445259:role/scale-tf-plan
+          aws-region: ${{ env.AWS_REGION }}
+
+      - run: terraform init
+
+      - name: Check for drift
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          set +e
+          # No state lock, as for PR plans: this never writes state.
+          terraform plan -no-color -lock=false -detailed-exitcode > plan.txt 2>&1
+          rc=$?
+          set -e
+          cat plan.txt
+          # An apply running at the same time (it has its own concurrency
+          # group) can make a half-applied change look like drift. If any
+          # apply was queued or running at any point since this step started,
+          # the result is inconclusive: warn, and let the next run decide.
+          if [ "$rc" -eq 2 ]; then
+            overlapping=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/terraform.yml/runs?branch=main&per_page=30" \
+              --jq "[.workflow_runs[]
+                     | select(.event == \"push\" or .event == \"workflow_dispatch\")
+                     | select(.status != \"completed\" or .updated_at >= \"$start\")]
+                    | length")
+            if [ "$overlapping" -gt 0 ]; then
+              echo "::warning title=Drift check inconclusive::An apply ran during this check, so the differences may be a half-finished apply. The next scheduled run will check again."
+              echo "### Drift check inconclusive: an apply ran at the same time" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          summary=$(grep -E '^(Plan:|No changes\.|Error:)' plan.txt | head -5 || true)
+          {
+            if [ "$rc" -eq 0 ]; then
+              echo "### No drift"
+            elif [ "$rc" -eq 2 ]; then
+              echo "### Drift: what's live differs from main"
+              echo
+              echo "An apply of main would make these changes. Either add the"
+              echo "live change to the repo, or merge a PR that deliberately"
+              echo "reverts it (with the main-branch-check override)."
+            else
+              echo "### Drift check failed to plan"
+            fi
+            echo
+            echo "${summary:-See the run log.}"
+            echo
+            echo '```'
+            tail -c 60000 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # -detailed-exitcode: 0 = no changes, 2 = changes, 1 = error
+          if [ "$rc" -eq 2 ]; then
+            echo "::error title=Drift detected::What's live differs from main. See the job summary for the plan."
+          fi
+          exit "$rc"
+
   apply:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # The production environment is what the apply role trusts. Restrict it
     # to the main branch (and optionally require a reviewer) in the repo

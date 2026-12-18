@@ -75,6 +75,14 @@ always matches what's live.
   read-only `scale-tf-plan` role.
 * **Push to `main`**: plans again and applies, as `scale-tf-apply`, in the
   `production` environment.
+* **Every 6 hours (drift check)**: plans `main` against what's live, as the
+  read-only `scale-tf-plan` role. If anything differs, say a change made in a
+  console that the guardrail doesn't block, the run fails and shows the plan
+  in its job summary. That turns `main` red, so main-branch-check (below)
+  blocks PRs until it's resolved: either add the live change to the repo, or
+  merge a PR that deliberately reverts it, with the override. If an apply
+  ran at the same time, the run only warns, since it may have seen a
+  half-finished apply; the next one checks again.
 
 `.github/workflows/lint.yml`, on every PR and push to `main`. It runs
 third-party tools, so it's a separate workflow with no AWS access, not part of
@@ -109,8 +117,8 @@ Every PR also runs:
 * **DCO Check**: every commit needs a `Signed-off-by:` line (`git commit -s`).
 * **main-branch-check** (part of the terraform workflow, via
   [main-branch-check-action](https://github.com/jaymzh/main-branch-check-action)):
-  fails if the last apply on `main` failed, so nothing else merges while
-  `main` and what's live disagree. If your PR is the fix, put
+  fails if the last run on `main` (an apply or a drift check) failed, so
+  nothing else merges while `main` and what's live disagree. If your PR is the fix, put
   `[ci override_main_branch_checks terraform]` in its description.
 * **All checks pass**: a single check that waits for all the others.
 
