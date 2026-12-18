@@ -83,6 +83,9 @@ always matches what's live.
   merge a PR that deliberately reverts it, with the override. If an apply
   ran at the same time, the run only warns, since it may have seen a
   half-finished apply; the next one checks again.
+* **Manually** (Actions → terraform → Run workflow, on `main`): pick `drift`
+  (the default) to run a drift check now, or `apply` to apply `main`, say
+  after fixing drift or re-running a failed apply.
 
 `.github/workflows/lint.yml`, on every PR and push to `main`. It runs
 third-party tools, so it's a separate workflow with no AWS access, not part of
