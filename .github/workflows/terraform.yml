@@ -10,6 +10,12 @@ on:
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "drift: check main against what's live (read-only). apply: apply main."
+        type: choice
+        options: [drift, apply]
+        default: drift
 
 permissions: {}
 
@@ -18,7 +24,7 @@ permissions: {}
 # queued run in a group replaces the one queued before it, and a scheduled run
 # must never displace a pending apply.
 concurrency:
-  group: terraform-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'schedule' && 'drift' || 'main' }}
+  group: terraform-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'schedule' || inputs.mode == 'drift') && 'drift' || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -133,7 +139,8 @@ jobs:
   # main-branch-check blocks PRs until the drift is either added to the repo or
   # deliberately reverted.
   drift:
-    if: github.event_name == 'schedule'
+    # Only on main: that's the ref the plan role trusts for non-PR runs.
+    if: (github.event_name == 'schedule' || inputs.mode == 'drift') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       actions: read # to see whether an apply overlapped the check
@@ -171,12 +178,20 @@ jobs:
           # group) can make a half-applied change look like drift. If any
           # apply was queued or running at any point since this step started,
           # the result is inconclusive: warn, and let the next run decide.
+          # (A manual run may be a drift check, so look for an apply job that
+          # actually ran, not just at the event.)
           if [ "$rc" -eq 2 ]; then
-            overlapping=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/terraform.yml/runs?branch=main&per_page=30" \
-              --jq "[.workflow_runs[]
-                     | select(.event == \"push\" or .event == \"workflow_dispatch\")
-                     | select(.status != \"completed\" or .updated_at >= \"$start\")]
-                    | length")
+            overlapping=0
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/terraform.yml/runs?branch=main&per_page=30" \
+                --jq ".workflow_runs[]
+                      | select(.id != $GITHUB_RUN_ID)
+                      | select(.event == \"push\" or .event == \"workflow_dispatch\")
+                      | select(.status != \"completed\" or .updated_at >= \"$start\")
+                      | .id"); do
+              n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                --jq '[.jobs[] | select(.name == "apply" and .conclusion != "skipped")] | length')
+              overlapping=$((overlapping + n))
+            done
             if [ "$overlapping" -gt 0 ]; then
               echo "::warning title=Drift check inconclusive::An apply ran during this check, so the differences may be a half-finished apply. The next scheduled run will check again."
               echo "### Drift check inconclusive: an apply ran at the same time" >> "$GITHUB_STEP_SUMMARY"
@@ -210,7 +225,7 @@ jobs:
           exit "$rc"
 
   apply:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || inputs.mode == 'apply') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # The production environment is what the apply role trusts. Restrict it
     # to the main branch (and optionally require a reviewer) in the repo
