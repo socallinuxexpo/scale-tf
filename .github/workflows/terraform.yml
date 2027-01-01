@@ -129,7 +129,7 @@ jobs:
       actions: read
       pull-requests: write # it comments on the PR when main is red
     steps:
-      - uses: jaymzh/main-branch-check-action@525a7af5ef3b01bc74d4474b1fd54def2cdb1878 # main
+      - uses: jaymzh/main-branch-check-action@d81c0ede081147b5a399ba820bcd0322d55d250f # main
         with:
           gh_token: ${{ secrets.GITHUB_TOKEN }}
           workflow_ref: ${{ github.workflow_ref }}
